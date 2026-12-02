@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import Cogl from 'gi://Cogl';
+import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
@@ -48,6 +49,8 @@ let PASTE_BUTTON              = true;
 let PINNED_ON_BOTTOM          = false;
 let CACHE_IMAGES              = true;
 let EXCLUDED_APPS             = [];
+let IGNORE_PASSWORD_HINT      = true;
+let EXCLUDED_SOURCE_URLS      = [];
 let CLEAR_HISTORY_ON_INTERVAL = false;
 let CLEAR_HISTORY_INTERVAL    = 60;
 let NEXT_HISTORY_CLEAR        = -1;
@@ -80,6 +83,7 @@ export default class ClipboardIndicatorExtension extends Extension {
         this.clipboardIndicator.destroy();
         this.clipboardIndicator = null;
         EXCLUDED_APPS = [];
+        EXCLUDED_SOURCE_URLS = [];
     }
 }
 
@@ -1044,6 +1048,7 @@ const ClipboardIndicator = GObject.registerClass({
 
     async _onSelectionChange (selection, selectionType, selectionSource) {
         if (selectionType === Meta.SelectionType.SELECTION_CLIPBOARD) {
+            this.#ownerChanges++;
             this._refreshIndicator();
         }
     }
@@ -1060,10 +1065,40 @@ const ClipboardIndicator = GObject.registerClass({
         this.#refreshInProgress = true;
 
         try {
-            const result = await this.#getClipboardContent();
-            if (this._destroyed) {
-                return;
+            // The exclusion check and the read must see the same clipboard owner. The owner
+            // can change while this refresh awaits: a copy that replaces another one first
+            // emits an owner change with no source and no mimetypes, and the changes after
+            // it are dropped while this refresh is in progress. So check and read again
+            // until no owner change happened in between, and give up (save nothing) if the
+            // owner keeps changing
+            let result = null;
+            for (let attempt = 0; ; attempt++) {
+                const owner = this.#ownerChanges;
+
+                // Only the mimetypes and the hint or URL are read before deciding, so the
+                // content of an excluded copy never becomes an entry
+                const excluded = await this.#isExcludedContent();
+                if (this._destroyed) return;
+
+                // Remember an excluded text even when the owner changes during the read:
+                // the change can be GNOME Shell keeping that same text after its app went
+                // away, and the retry must then recognize it. If the text read belongs to a
+                // newer owner instead, that copy is skipped too, which is the safe side
+                if (excluded) this.#rememberExcludedText(await this.#getExcludedText());
+                result = excluded ? null : await this.#getClipboardContent();
+                if (this._destroyed) return;
+
+                if (owner === this.#ownerChanges) {
+                    if (excluded) return;
+                    break;
+                }
+                if (attempt >= 4) return;
             }
+
+            // When the app that owned an excluded copy goes away, GNOME Shell keeps its
+            // text on the clipboard as a new, text-only copy without the password hint or
+            // source URL. Recognize it by the fingerprint taken when it was excluded
+            if (result?.isText() && this.#isRememberedExcludedText(result.getStringValue())) return;
 
             if (result) {
                 for (let menuItem of this.clipItemsRadioGroup) {
@@ -1470,6 +1505,8 @@ const ClipboardIndicator = GObject.registerClass({
         PINNED_ON_BOTTOM            = settings.get_boolean(PrefsFields.PINNED_ON_BOTTOM);
         CACHE_IMAGES                = settings.get_boolean(PrefsFields.CACHE_IMAGES);
         EXCLUDED_APPS               = settings.get_strv(PrefsFields.EXCLUDED_APPS);
+        IGNORE_PASSWORD_HINT        = settings.get_boolean(PrefsFields.IGNORE_PASSWORD_HINT);
+        EXCLUDED_SOURCE_URLS        = settings.get_strv(PrefsFields.EXCLUDED_SOURCE_URLS);
         CLEAR_HISTORY_ON_INTERVAL   = settings.get_boolean(PrefsFields.CLEAR_HISTORY_ON_INTERVAL);
         CLEAR_HISTORY_INTERVAL      = settings.get_int(PrefsFields.CLEAR_HISTORY_INTERVAL);
         NEXT_HISTORY_CLEAR          = settings.get_int(PrefsFields.NEXT_HISTORY_CLEAR);
@@ -1996,6 +2033,71 @@ const ClipboardIndicator = GObject.registerClass({
     #updateClipboard (entry) {
         this.extension.clipboard.set_content(CLIPBOARD_TYPE, entry.mimetype(), entry.asBytes());
         this.#updateIndicatorContent(entry);
+    }
+
+    #getClipboardText (mimetype) {
+        return new Promise(resolve => this.extension.clipboard.get_content(CLIPBOARD_TYPE, mimetype, (clipBoard, bytes) => {
+            if (bytes === null || bytes.get_size() === 0) {
+                resolve(null);
+                return;
+            }
+            resolve(new TextDecoder().decode(bytes.get_data()));
+        }));
+    }
+
+    // True when the copy must stay out of the history, judged by its mimetypes:
+    // - x-kde-passwordManagerHint = "secret": the convention KDE's Klipper honors, set by
+    //   the desktop apps of password managers such as KeePassXC, Bitwarden and 1Password
+    // - chromium/x-source-url: the page a Chromium-based browser copied from. Browser
+    //   extensions cannot set the password hint, so their pages are matched by URL prefix
+    async #isExcludedContent () {
+        if (!IGNORE_PASSWORD_HINT && EXCLUDED_SOURCE_URLS.length === 0) return false;
+
+        const mimetypes = this.extension.clipboard.get_mimetypes(CLIPBOARD_TYPE) ?? [];
+
+        if (IGNORE_PASSWORD_HINT && mimetypes.includes('x-kde-passwordManagerHint')) {
+            const hint = await this.#getClipboardText('x-kde-passwordManagerHint');
+            if (hint?.trim() === 'secret') return true;
+        }
+
+        if (EXCLUDED_SOURCE_URLS.length > 0 && mimetypes.includes('chromium/x-source-url')) {
+            const url = (await this.#getClipboardText('chromium/x-source-url'))?.trim();
+            if (url && EXCLUDED_SOURCE_URLS.some(prefix => prefix !== '' && url.startsWith(prefix))) return true;
+        }
+
+        return false;
+    }
+
+    // Counts clipboard owner changes, so a refresh can tell whether its check and its
+    // read saw the same owner
+    #ownerChanges = 0;
+
+    // SHA-256 fingerprints of the last excluded texts. Memory only, never written to disk
+    #excludedFingerprints = [];
+
+    static #fingerprint (text) {
+        return GLib.compute_checksum_for_string(GLib.ChecksumType.SHA256, text, -1);
+    }
+
+    async #getExcludedText () {
+        for (const type of ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain']) {
+            const text = await this.#getClipboardText(type);
+            if (text) return text;
+        }
+        return null;
+    }
+
+    #rememberExcludedText (text) {
+        if (!text) return;
+
+        const fingerprint = ClipboardIndicator.#fingerprint(text);
+        this.#excludedFingerprints = [fingerprint,
+            ...this.#excludedFingerprints.filter(f => f !== fingerprint)].slice(0, 10);
+    }
+
+    #isRememberedExcludedText (text) {
+        return this.#excludedFingerprints.length > 0 && text !== null
+            && this.#excludedFingerprints.includes(ClipboardIndicator.#fingerprint(text));
     }
 
     async #getClipboardContent () {

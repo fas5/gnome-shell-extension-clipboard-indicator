@@ -28,6 +28,8 @@ export const PrefsFields = {
     PASTE_ON_SELECT                 : 'paste-on-select',
     CACHE_IMAGES                    : 'cache-images',
     EXCLUDED_APPS                   : 'excluded-apps',
+    IGNORE_PASSWORD_HINT            : 'ignore-password-hint',
+    EXCLUDED_SOURCE_URLS            : 'excluded-source-urls',
     CLEAR_HISTORY_ON_INTERVAL       : 'clear-history-on-interval',
     CLEAR_HISTORY_INTERVAL          : 'clear-history-interval',
     NEXT_HISTORY_CLEAR              : 'next-history-clear',

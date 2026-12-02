@@ -318,6 +318,18 @@ class Settings {
             subtitle: _("Allow regular expressions to filter clipboard entries")
         });
 
+        this.field_ignore_password_hint = new Adw.SwitchRow({
+            title: _("Ignore copies marked as passwords"),
+            subtitle: _("Do not save content that a password manager's app marks as a password")
+        });
+
+        this.excludedExtensionsList = this.#createListEditor({
+            title: _('Excluded Browser Extensions (Chromium)'),
+            subtitle: _('Content copied in these browser extensions will not be saved. Only for Chromium-based browsers, such as Chrome and Brave'),
+            key: PrefsFields.EXCLUDED_SOURCE_URLS,
+            placeholder: _('Extension address, e.g. "chrome-extension://ID/"'),
+        });
+
         this.field_clear_history_on_interval = new Adw.SwitchRow({
             title: _("Clear clipboard history on interval"),
             subtitle: _("Automatically clear clipboard history at a recurring interval")
@@ -394,6 +406,8 @@ class Settings {
 
         this.exclusion.add(this.field_exclusion_row);
         this.exclusion.add(this.field_exclusion_row_add_button);
+        this.exclusion.add(this.field_ignore_password_hint);
+        this.exclusion.add(this.excludedExtensionsList.expander);
 
         this.limits.add(this.field_size);
         this.limits.add(this.field_cache_size);
@@ -451,6 +465,7 @@ class Settings {
         this.schema.bind(PrefsFields.CLEAR_HISTORY_INTERVAL, this.field_clear_history_interval, 'value', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind(PrefsFields.CASE_SENSITIVE_SEARCH, this.case_sensitive_search, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind(PrefsFields.REGEX_SEARCH, this.regex_search, 'active', Gio.SettingsBindFlags.DEFAULT);
+        this.schema.bind(PrefsFields.IGNORE_PASSWORD_HINT, this.field_ignore_password_hint, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind(PrefsFields.SHOW_DELETE_BUTTON, this.field_show_delete_button, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind(PrefsFields.SHOW_TAG_BUTTON, this.field_show_tag_button, 'active', Gio.SettingsBindFlags.DEFAULT);
         this.schema.bind(PrefsFields.SHOW_PIN_BUTTON, this.field_show_pin_button, 'active', Gio.SettingsBindFlags.DEFAULT);
@@ -459,6 +474,7 @@ class Settings {
 
         this.field_clear_history_interval.set_sensitive(this.field_clear_history_on_interval.active);
         this.#fetchList(this.excludedAppsList);
+        this.#fetchList(this.excludedExtensionsList);
 
         this.schema.connect(`changed::${PrefsFields.IMPORT_HISTORY_FROM}`, () => this.#onImportDone());
     }

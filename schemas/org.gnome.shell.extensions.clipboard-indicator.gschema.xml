@@ -246,6 +246,27 @@
                 A list of applications that are excluded from clipboard history.
             </description>
         </key>
+        <key name="ignore-password-hint" type="b">
+            <default>true</default>
+            <summary>Ignore copies marked as passwords</summary>
+            <description>
+                If true, content is not saved when the copying app marks it as a password
+                (the x-kde-passwordManagerHint type with the value "secret"). Password managers
+                such as KeePassXC, Bitwarden and 1Password set this mark in their desktop apps.
+            </description>
+        </key>
+        <key name="excluded-source-urls" type="as">
+            <default>['chrome-extension://nngceckbapebfimnlniiiahkandclblb/', 'chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/']</default>
+            <summary>List of excluded source URL prefixes</summary>
+            <description>
+                Content is not saved when Chromium-based browsers report a source URL
+                (the chromium/x-source-url type) that starts with one of these prefixes.
+                Browser extensions cannot set the password mark, so this lets you exclude
+                copies made in a password manager's browser extension. The defaults are the
+                Bitwarden and 1Password extensions from the Chrome Web Store. Firefox does
+                not report a source URL for copies made in extensions.
+            </description>
+        </key>
         <key name="clear-history-on-interval" type="b">
             <default>false</default>
             <summary>Enable clearing history on interval</summary>

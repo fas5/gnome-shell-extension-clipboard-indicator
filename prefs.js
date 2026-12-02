@@ -298,17 +298,15 @@ class Settings {
             active: true
         });
 
-        this.field_exclusion_row = new Adw.ExpanderRow({
+        this.excludedAppsList = this.#createListEditor({
             title: _('Excluded Apps'),
             subtitle: _('Content copied will not be saved while these apps are in focus'),
+            key: PrefsFields.EXCLUDED_APPS,
+            placeholder: _('Window class name, e.g. "KeePassXC"'),
+            extraSuffix: entry => this.#createAppPickerButton(entry),
         });
-
-        this.field_exclusion_row_add_button = new Gtk.Button({
-            iconName: 'list-add-symbolic',
-            cssClasses: ['flat'],
-            valign: Gtk.Align.CENTER,
-            halign: Gtk.Align.CENTER,
-        });
+        this.field_exclusion_row = this.excludedAppsList.expander;
+        this.field_exclusion_row_add_button = this.excludedAppsList.addButton;
 
         this.case_sensitive_search = new Adw.SwitchRow({
             title: _("Case-sensitive"),
@@ -319,15 +317,6 @@ class Settings {
             title: _("Regular expressions"),
             subtitle: _("Allow regular expressions to filter clipboard entries")
         });
-
-        this.field_exclusion_row_add_button.connect('clicked', () => {
-            this.field_exclusion_row_add_button.set_sensitive(false);
-            this.excluded_row_counter++;
-            this.field_exclusion_row.set_expanded(true);
-            this.field_exclusion_row.add_row(this.#createExcludedAppInputRow());
-        });
-
-        this.field_exclusion_row.add_suffix(this.field_exclusion_row_add_button);
 
         this.field_clear_history_on_interval = new Adw.SwitchRow({
             title: _("Clear clipboard history on interval"),
@@ -469,7 +458,7 @@ class Settings {
         this.schema.bind(PrefsFields.SHOW_PREVIEW_BUTTON, this.field_show_preview_button, 'active', Gio.SettingsBindFlags.DEFAULT);
 
         this.field_clear_history_interval.set_sensitive(this.field_clear_history_on_interval.active);
-        this.#fetchExludedAppsList();
+        this.#fetchList(this.excludedAppsList);
 
         this.schema.connect(`changed::${PrefsFields.IMPORT_HISTORY_FROM}`, () => this.#onImportDone());
     }
@@ -718,31 +707,140 @@ class Settings {
         return button;
     }
 
-    #excluded_row_counter = 0;
+    // A list of strings in one settings key, edited in an expander row. The add button opens
+    // an input row, where Enter or the check button confirms and the x button cancels. Each
+    // item has a delete button. extraSuffix(entry) can add a widget to the input row
+    #createListEditor({ title, subtitle, key, placeholder, extraSuffix = null }) {
+        const list = { key, placeholder, extraSuffix, count: 0 };
 
-    set excluded_row_counter(value) {
-        this.#excluded_row_counter = value;
-        this.#updateExcludedAppRow();
+        list.expander = new Adw.ExpanderRow({ title, subtitle });
+
+        list.addButton = new Gtk.Button({
+            iconName: 'list-add-symbolic',
+            cssClasses: ['flat'],
+            valign: Gtk.Align.CENTER,
+            halign: Gtk.Align.CENTER,
+        });
+
+        list.addButton.connect('clicked', () => {
+            list.addButton.set_sensitive(false);
+            this.#setListCount(list, list.count + 1);
+            list.expander.set_expanded(true);
+            list.expander.add_row(this.#createListEntryRow(list));
+        });
+
+        list.expander.add_suffix(list.addButton);
+
+        return list;
     }
 
-    get excluded_row_counter() {
-        return this.#excluded_row_counter;
+    #setListCount(list, count) {
+        list.count = count;
+        list.expander.set_enable_expansion(count > 0);
+        list.expander.set_expanded(count > 0);
     }
 
-    #createExcludedAppInputRow() {
-        //The entry row for adding new excluded apps
+    #createListEntryRow(list) {
         const entry_row = new Adw.ActionRow({
             hexpand: false,
         });
 
-        //The input field for the app wm class name
         const entry = new Gtk.Entry({
-            placeholderText: _('Window class name, e.g. "KeePassXC"'),
+            placeholderText: list.placeholder,
             halign: Gtk.Align.FILL,
             valign: Gtk.Align.CENTER,
             hexpand: true,
         });
 
+        const ok_button = new Gtk.Button({
+            iconName: 'object-select-symbolic',
+            valign: Gtk.Align.CENTER,
+            halign: Gtk.Align.CENTER,
+            cssClasses: ['flat'],
+        });
+
+        const cancel_button = new Gtk.Button({
+            iconName: 'window-close-symbolic',
+            valign: Gtk.Align.CENTER,
+            halign: Gtk.Align.CENTER,
+            cssClasses: ['flat'],
+        });
+
+        const closeEntryRow = () => {
+            list.expander.remove(entry_row);
+            list.addButton.set_sensitive(true);
+        };
+
+        entry.connect('activate', () => {
+            ok_button.emit('clicked');
+        });
+
+        ok_button.connect('clicked', () => {
+            const text = entry.get_text()?.trim();
+            if (!text) return;
+
+            closeEntryRow();
+            const values = this.schema.get_strv(list.key);
+            if (values.includes(text)) {
+                this.#setListCount(list, list.count - 1);
+                return;
+            }
+            list.expander.add_row(this.#createListItemRow(list, text));
+            this.schema.set_strv(list.key, [...values, text]);
+        });
+
+        cancel_button.connect('clicked', () => {
+            closeEntryRow();
+            this.#setListCount(list, list.count - 1);
+        });
+
+        // Hide the title/subtitle/icon children of the ActionRow
+        let child = entry_row.child.get_first_child();
+        while (child) {
+            child.visible = false;
+            child = child.get_next_sibling();
+        }
+
+        entry_row.add_prefix(entry);
+        if (list.extraSuffix) entry_row.add_suffix(list.extraSuffix(entry));
+        entry_row.add_suffix(ok_button);
+        entry_row.add_suffix(cancel_button);
+
+        return entry_row;
+    }
+
+    #createListItemRow(list, value) {
+        const item_row = new Adw.ActionRow({
+            title: GLib.markup_escape_text(value, -1),
+        });
+
+        const remove_button = new Gtk.Button({
+            cssClasses: ['destructive-action'],
+            iconName: 'edit-delete-symbolic',
+            valign: Gtk.Align.CENTER,
+            halign: Gtk.Align.CENTER,
+        });
+        remove_button.connect('clicked', () => {
+            list.expander.remove(item_row);
+            this.schema.set_strv(list.key, this.schema.get_strv(list.key).filter(v => v !== value));
+            this.#setListCount(list, list.count - 1);
+        });
+        item_row.add_suffix(remove_button);
+
+        return item_row;
+    }
+
+    #fetchList(list) {
+        const values = this.schema.get_strv(list.key);
+        for (const value of values) {
+            list.expander.add_row(this.#createListItemRow(list, value));
+        }
+        this.#setListCount(list, values.length);
+    }
+
+    // The button that opens a list of installed applications and puts the chosen app's
+    // class name into the entry. Used by the input row of the Excluded Apps list
+    #createAppPickerButton(entry) {
         //The button to open the popover with the list of installed applications
         const appButton = new Gtk.MenuButton({
             iconName: 'view-list-symbolic',
@@ -779,10 +877,6 @@ class Settings {
         });
 
         const listBox = new Gtk.ListBox();
-
-        entry.connect('activate', () => {
-            ok_button.emit('clicked');
-        });
 
         popoverBox.append(searchEntry);
 
@@ -860,85 +954,6 @@ class Settings {
             }
         });
 
-        //The suffix buttons
-        const ok_button = new Gtk.Button({
-            iconName: 'object-select-symbolic',
-            valign: Gtk.Align.CENTER,
-            halign: Gtk.Align.CENTER,
-            cssClasses: ['flat'],
-        });
-
-        ok_button.connect('clicked', () => {
-            const text = entry.get_text();
-            if (text !== null && text.trim() !== '') {
-                this.field_exclusion_row.remove(entry_row);
-                this.field_exclusion_row.add_row(this.#createExludedAppRow(text.trim()));
-                this.field_exclusion_row_add_button.set_sensitive(true);
-                this.schema.set_strv('excluded-apps', [...this.schema.get_strv('excluded-apps'), text.trim()]);
-            }
-        });
-
-        const cancel_button = new Gtk.Button({
-            iconName: 'window-close-symbolic',
-            valign: Gtk.Align.CENTER,
-            halign: Gtk.Align.CENTER,
-            cssClasses: ['flat'],
-        });
-
-        cancel_button.connect('clicked', () => {
-            this.field_exclusion_row.remove(entry_row);
-            this.field_exclusion_row_add_button.set_sensitive(true);
-            this.excluded_row_counter--;
-        });
-
-        // Hide the title/subtitle/icon children of the ActionRow
-        let child = entry_row.child.get_first_child();
-        while (child) {
-            child.visible = false;
-            child = child.get_next_sibling();
-        }
-
-        entry_row.add_prefix(entry);
-        entry_row.add_suffix(appButton);
-        entry_row.add_suffix(ok_button);
-        entry_row.add_suffix(cancel_button);
-
-        return entry_row;
-    }
-
-    #createExludedAppRow(app_class_name) {
-        const excluded_row = new Adw.ActionRow({
-            title: app_class_name,
-        });
-
-        const remove_button = new Gtk.Button({
-            cssClasses: ['destructive-action'],
-            iconName: 'edit-delete-symbolic',
-            valign: Gtk.Align.CENTER,
-            halign: Gtk.Align.CENTER,
-        });
-        remove_button.connect('clicked', () => {
-            this.field_exclusion_row.remove(excluded_row);
-            const updated_list = this.schema.get_strv('excluded-apps').filter(app => app !== app_class_name);
-            this.schema.set_strv('excluded-apps', updated_list);
-            this.excluded_row_counter--;
-        });
-        excluded_row.add_suffix(remove_button);
-
-        return excluded_row;
-    }
-
-    #fetchExludedAppsList() {
-        const excludedApps = this.schema.get_strv('excluded-apps');
-        for (const app of excludedApps) {
-            this.field_exclusion_row.add_row(this.#createExludedAppRow(app));
-        }
-        this.excluded_row_counter = excludedApps.length;
-    }
-
-    #updateExcludedAppRow() {
-        const hasExcludedApps = this.excluded_row_counter > 0;
-        this.field_exclusion_row.set_enable_expansion(hasExcludedApps);
-        this.field_exclusion_row.set_expanded(hasExcludedApps);
+        return appButton;
     }
 }

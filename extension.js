@@ -1077,18 +1077,21 @@ const ClipboardIndicator = GObject.registerClass({
 
                 // Only the mimetypes and the hint or URL are read before deciding, so the
                 // content of an excluded copy never becomes an entry
-                const excluded = await this.#isExcludedContent();
+                const excluded = await this.#getExclusionReason();
                 if (this._destroyed) return;
 
                 // Remember an excluded text even when the owner changes during the read:
                 // the change can be GNOME Shell keeping that same text after its app went
                 // away, and the retry must then recognize it. If the text read belongs to a
                 // newer owner instead, that copy is skipped too, which is the safe side
-                if (excluded) this.#rememberExcludedText(await this.#getExcludedText());
+                const excludedText = excluded ? await this.#getExcludedText() : null;
+                if (excluded) this.#rememberExcludedText(excludedText);
                 result = excluded ? null : await this.#getClipboardContent();
                 if (this._destroyed) return;
 
                 if (owner === this.#ownerChanges) {
+                    // Only when the text read belongs to the current owner
+                    if (excluded === 'hint' && excludedText) this.#serveExcludedText(excludedText);
                     if (excluded) return;
                     break;
                 }
@@ -2045,27 +2048,38 @@ const ClipboardIndicator = GObject.registerClass({
         }));
     }
 
-    // True when the copy must stay out of the history, judged by its mimetypes:
-    // - x-kde-passwordManagerHint = "secret": the convention KDE's Klipper honors, set by
-    //   the desktop apps of password managers such as KeePassXC, Bitwarden and 1Password
-    // - chromium/x-source-url: the page a Chromium-based browser copied from. Browser
-    //   extensions cannot set the password hint, so their pages are matched by URL prefix
-    async #isExcludedContent () {
-        if (!IGNORE_PASSWORD_HINT && EXCLUDED_SOURCE_URLS.length === 0) return false;
+    // Why the copy must stay out of the history, judged by its mimetypes, or null:
+    // - 'hint': x-kde-passwordManagerHint = "secret", the convention KDE's Klipper honors,
+    //   set by the desktop apps of password managers such as KeePassXC, Bitwarden and 1Password
+    // - 'source-url': chromium/x-source-url, the page a Chromium-based browser copied from.
+    //   Browser extensions cannot set the password hint, so their pages are matched by URL prefix
+    async #getExclusionReason () {
+        if (!IGNORE_PASSWORD_HINT && EXCLUDED_SOURCE_URLS.length === 0) return null;
 
         const mimetypes = this.extension.clipboard.get_mimetypes(CLIPBOARD_TYPE) ?? [];
 
         if (IGNORE_PASSWORD_HINT && mimetypes.includes('x-kde-passwordManagerHint')) {
             const hint = await this.#getClipboardText('x-kde-passwordManagerHint');
-            if (hint?.trim() === 'secret') return true;
+            if (hint?.trim() === 'secret') return 'hint';
         }
 
         if (EXCLUDED_SOURCE_URLS.length > 0 && mimetypes.includes('chromium/x-source-url')) {
             const url = (await this.#getClipboardText('chromium/x-source-url'))?.trim();
-            if (url && EXCLUDED_SOURCE_URLS.some(prefix => prefix !== '' && url.startsWith(prefix))) return true;
+            if (url && EXCLUDED_SOURCE_URLS.some(prefix => prefix !== '' && url.startsWith(prefix))) return 'source-url';
         }
 
-        return false;
+        return null;
+    }
+
+    // Puts the text of a copy marked with the password hint back on the clipboard, owned by
+    // GNOME Shell, so every app can paste it. Bitwarden's clipboard library (arboard) on X11
+    // lists text/plain;charset=UTF-8 but refuses to send it, and Chromium-based browsers ask
+    // for exactly that format, so their paste comes out empty. The new copy has only the text,
+    // without the hint: the fingerprint keeps it out of the history, and the owner change it
+    // causes arrives while this refresh is still in progress, so that change is dropped
+    #serveExcludedText (text) {
+        const bytes = new GLib.Bytes(new TextEncoder().encode(text));
+        this.extension.clipboard.set_content(CLIPBOARD_TYPE, 'text/plain;charset=utf-8', bytes);
     }
 
     // Counts clipboard owner changes, so a refresh can tell whether its check and its
